@@ -10,3 +10,4 @@
   echo "Pipeline finished: $s"
   ```
   Run it with `run_in_background: true` so work can continue while the pipeline runs.
+- **If the pipeline fails, fix it.** Fetch the failing run's logs (`gh run view <run_id> --log-failed` or `gh api repos/boucherlfg/spacex/actions/runs/<run_id>/jobs`), find the root cause, commit a fix, and push to `main` again. Then poll the new run in the background and repeat until it succeeds. Never skip, disable or remove a step just to get a green run.
