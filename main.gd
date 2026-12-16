@@ -29,6 +29,9 @@ var neutral_wheel := 0.0
 var invert_pitch := false
 var assist := true
 var was_clutch := false
+var axis_t := Vector2(0, 1)   # screen-up direction in the device xy plane (from gravity at calibration)
+var last_u := Vector3(0, 1, 0)
+var last_angle := 0.0
 
 
 func _ready() -> void:
@@ -178,7 +181,28 @@ func _on_button(button_name: String) -> void:
 			assist = not assist
 
 
+func _update_axis() -> void:
+	# Screen-up in device coordinates. Prefer gravity (works whatever the browser
+	# reports for screen orientation); fall back to the reported angle when the
+	# phone is lying nearly flat.
+	var uxy := Vector2(last_u.x, last_u.y)
+	if uxy.length() > 0.5:
+		axis_t = uxy.normalized()
+	else:
+		axis_t = Vector2(sin(last_angle), cos(last_angle))
+
+
+func _compute_tilt() -> void:
+	var uxy := Vector2(last_u.x, last_u.y)
+	var along := uxy.dot(axis_t)
+	var side := uxy.dot(Vector2(axis_t.y, -axis_t.x))   # screen-right
+	cur_pitch = atan2(last_u.z, along)                   # top edge tilted away from you = +
+	cur_wheel = atan2(-side, sqrt(along * along + last_u.z * last_u.z))   # right edge down = +
+
+
 func _calibrate() -> void:
+	_update_axis()
+	_compute_tilt()
 	neutral_pitch = cur_pitch
 	neutral_wheel = cur_wheel
 
@@ -199,17 +223,15 @@ func _read_tilt() -> void:
 	var g := deg_to_rad(float(p[1]))
 	var a := deg_to_rad(float(p[2]))
 	# "up" direction expressed in the device frame (x right, y top, z out of screen)
-	var ux := -cos(b) * sin(g)
-	var uy := sin(b)
-	var uz := cos(b) * cos(g)
-	# rotate into the current screen orientation
-	var sx := ux * cos(a) - uy * sin(a)
-	var sy := ux * sin(a) + uy * cos(a)
-	cur_pitch = atan2(uz, sy)                          # top edge tilted away from you = +
-	cur_wheel = atan2(-sx, sqrt(sy * sy + uz * uz))    # right edge down = +
+	last_u = Vector3(-cos(b) * sin(g), sin(b), cos(b) * cos(g))
+	last_angle = a
 	if not tilt_ok:
 		tilt_ok = true
+		_update_axis()
+		_compute_tilt()
 		_calibrate()
+		return
+	_compute_tilt()
 
 
 func _tilt_axis(delta_angle: float) -> float:
@@ -247,7 +269,7 @@ func _process(delta: float) -> void:
 	var yaw_in := kb_yaw
 	if tilt_ok and not clutch:
 		pitch_in += -_tilt_axis(cur_pitch - neutral_pitch) * (-1.0 if invert_pitch else 1.0)
-		yaw_in += -_tilt_axis(cur_wheel - neutral_wheel)
+		yaw_in += _tilt_axis(cur_wheel - neutral_wheel)
 	var roll_in: float = clampf(ui.roll + kb_roll, -1.0, 1.0)
 	if not ui.started:
 		pitch_in = 0.0
@@ -297,4 +319,4 @@ func _process(delta: float) -> void:
 	ui.active["assist"] = assist
 	ui.active["inv"] = invert_pitch
 	var tilt_txt := "tilt ON" if tilt_ok else ("tilt waiting..." if is_web else "keyboard")
-	ui.hud = "SPD %d m/s   %s" % [int(vel.length()), tilt_txt]
+	ui.hud = "SPD %d m/s   %s   P %d  W %d" % [int(vel.length()), tilt_txt, int(rad_to_deg(cur_pitch - neutral_pitch)), int(rad_to_deg(cur_wheel - neutral_wheel))]
