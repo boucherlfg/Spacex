@@ -247,7 +247,7 @@ func _process(delta: float) -> void:
 	var yaw_in := kb_yaw
 	if tilt_ok and not clutch:
 		pitch_in += -_tilt_axis(cur_pitch - neutral_pitch) * (-1.0 if invert_pitch else 1.0)
-		yaw_in += _tilt_axis(cur_wheel - neutral_wheel)
+		yaw_in += -_tilt_axis(cur_wheel - neutral_wheel)
 	var roll_in: float = clampf(ui.roll + kb_roll, -1.0, 1.0)
 	if not ui.started:
 		pitch_in = 0.0
