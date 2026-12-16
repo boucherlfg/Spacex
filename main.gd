@@ -1,7 +1,7 @@
 extends Node3D
 ## 6DOF first-person space flight prototype.
-## Phone tilt -> angular velocity (pitch/yaw), buttons -> roll,
-## stick -> thrust forward/back/strafe, buttons -> up/down.
+## Right stick -> angular velocity (pitch/yaw), buttons -> roll,
+## left stick -> thrust forward/back/strafe, buttons -> up/down.
 
 const MAX_PITCH_RATE := 1.5   # rad/s
 const MAX_YAW_RATE := 1.5
@@ -9,8 +9,6 @@ const MAX_ROLL_RATE := 1.8
 const THRUST := 18.0          # m/s^2
 const MAX_SPEED := 40.0
 const ASSIST_DECEL := 10.0
-const TILT_DEADZONE := 4.0    # degrees
-const TILT_FULL := 30.0       # degrees for full rate
 const SHIP_RADIUS := 1.5
 
 var ship: Node3D
@@ -20,27 +18,15 @@ var ang := Vector3.ZERO      # x pitch (nose up +), y yaw (right +), z roll (rig
 var asteroids: Array = []    # each: [Vector3 center, float radius]
 var stars: MultiMeshInstance3D
 
-var is_web := false
-var tilt_ok := false
-var cur_pitch := 0.0
-var cur_wheel := 0.0
-var neutral_pitch := 0.0
-var neutral_wheel := 0.0
 var invert_pitch := false
 var assist := true
-var was_clutch := false
-var axis_t := Vector2(0, 1)   # screen-up direction in the device xy plane (from gravity at calibration)
-var last_u := Vector3(0, 1, 0)
-var last_angle := 0.0
-
 
 func _ready() -> void:
-	is_web = OS.has_feature("web")
 	_build_world()
 	_build_ship()
 	_build_ui()
-	if is_web:
-		_init_web_sensors()
+	if OS.has_feature("web"):
+		_init_web_fullscreen()
 
 
 # ---------------------------------------------------------------- setup
@@ -130,28 +116,13 @@ func _build_ui() -> void:
 	ui.button_pressed.connect(_on_button)
 
 
-func _init_web_sensors() -> void:
+func _init_web_fullscreen() -> void:
+	# Best effort: go fullscreen + lock landscape on the first tap.
 	JavaScriptBridge.eval("""
 	(function () {
-	  if (window._tiltInit) return;
-	  window._tiltInit = true;
-	  window._tilt = { b: 0, g: 0, ok: false };
-	  var on = false;
-	  function onO(e) {
-	    if (e.beta !== null && e.gamma !== null) {
-	      window._tilt.b = e.beta; window._tilt.g = e.gamma; window._tilt.ok = true;
-	    }
-	  }
-	  function enable() {
-	    if (on) return;
-	    var D = window.DeviceOrientationEvent;
-	    if (D && typeof D.requestPermission === 'function') {
-	      D.requestPermission().then(function (r) {
-	        if (r === 'granted') { on = true; window.addEventListener('deviceorientation', onO); }
-	      }).catch(function () {});
-	    } else {
-	      on = true; window.addEventListener('deviceorientation', onO);
-	    }
+	  if (window._fsInit) return;
+	  window._fsInit = true;
+	  function go() {
 	    try {
 	      var el = document.documentElement;
 	      if (el.requestFullscreen && !document.fullscreenElement) {
@@ -163,8 +134,8 @@ func _init_web_sensors() -> void:
 	      }
 	    } catch (err) {}
 	  }
-	  document.addEventListener('click', enable);
-	  document.addEventListener('touchend', enable);
+	  document.addEventListener('click', go);
+	  document.addEventListener('touchend', go);
 	})();
 	""", true)
 
@@ -173,73 +144,10 @@ func _init_web_sensors() -> void:
 
 func _on_button(button_name: String) -> void:
 	match button_name:
-		"cal":
-			_calibrate()
 		"inv":
 			invert_pitch = not invert_pitch
 		"assist":
 			assist = not assist
-
-
-func _update_axis() -> void:
-	# Screen-up in device coordinates. Prefer gravity (works whatever the browser
-	# reports for screen orientation); fall back to the reported angle when the
-	# phone is lying nearly flat.
-	var uxy := Vector2(last_u.x, last_u.y)
-	if uxy.length() > 0.5:
-		axis_t = uxy.normalized()
-	else:
-		axis_t = Vector2(sin(last_angle), cos(last_angle))
-
-
-func _compute_tilt() -> void:
-	var uxy := Vector2(last_u.x, last_u.y)
-	var along := uxy.dot(axis_t)
-	var side := uxy.dot(Vector2(axis_t.y, -axis_t.x))   # screen-right
-	cur_pitch = atan2(last_u.z, along)                   # top edge tilted away from you = +
-	cur_wheel = atan2(-side, sqrt(along * along + last_u.z * last_u.z))   # right edge down = +
-
-
-func _calibrate() -> void:
-	_update_axis()
-	_compute_tilt()
-	neutral_pitch = cur_pitch
-	neutral_wheel = cur_wheel
-
-
-func _read_tilt() -> void:
-	if not is_web:
-		return
-	var s = JavaScriptBridge.eval(
-		"(window._tilt && window._tilt.ok) ? (window._tilt.b + ',' + window._tilt.g + ',' + (screen.orientation ? screen.orientation.angle : (window.orientation || 0))) : ''",
-		true)
-	if typeof(s) != TYPE_STRING or s == "":
-		tilt_ok = false
-		return
-	var p: PackedStringArray = s.split(",")
-	if p.size() < 3:
-		return
-	var b := deg_to_rad(float(p[0]))
-	var g := deg_to_rad(float(p[1]))
-	var a := deg_to_rad(float(p[2]))
-	# "up" direction expressed in the device frame (x right, y top, z out of screen)
-	last_u = Vector3(-cos(b) * sin(g), sin(b), cos(b) * cos(g))
-	last_angle = a
-	if not tilt_ok:
-		tilt_ok = true
-		_update_axis()
-		_compute_tilt()
-		_calibrate()
-		return
-	_compute_tilt()
-
-
-func _tilt_axis(delta_angle: float) -> float:
-	var m := rad_to_deg(absf(delta_angle))
-	if m < TILT_DEADZONE:
-		return 0.0
-	var t := clampf((m - TILT_DEADZONE) / (TILT_FULL - TILT_DEADZONE), 0.0, 1.0)
-	return signf(delta_angle) * pow(t, 1.5)
 
 
 func _key(k: Key) -> float:
@@ -249,13 +157,6 @@ func _key(k: Key) -> float:
 # ---------------------------------------------------------------- simulation
 
 func _process(delta: float) -> void:
-	_read_tilt()
-
-	var clutch: bool = ui.clutch or Input.is_key_pressed(KEY_SHIFT)
-	if was_clutch and not clutch:
-		_calibrate()   # recentre when the clutch is released
-	was_clutch = clutch
-
 	# keyboard fallback (also lets you test on desktop)
 	var kb_move := Vector2(_key(KEY_D) - _key(KEY_A), _key(KEY_W) - _key(KEY_S))
 	var kb_vert := _key(KEY_SPACE) - _key(KEY_C)
@@ -265,18 +166,16 @@ func _process(delta: float) -> void:
 	if not ui.started and (kb_move != Vector2.ZERO or kb_pitch != 0.0 or kb_yaw != 0.0):
 		ui.started = true
 
-	var pitch_in := kb_pitch
-	var yaw_in := kb_yaw
-	if tilt_ok and not clutch:
-		pitch_in += -_tilt_axis(cur_pitch - neutral_pitch) * (-1.0 if invert_pitch else 1.0)
-		yaw_in += _tilt_axis(cur_wheel - neutral_wheel)
+	var look: Vector2 = ui.look
+	var pitch_in: float = look.y * (-1.0 if invert_pitch else 1.0) + kb_pitch
+	var yaw_in: float = look.x + kb_yaw
 	var roll_in: float = clampf(ui.roll + kb_roll, -1.0, 1.0)
 	if not ui.started:
 		pitch_in = 0.0
 		yaw_in = 0.0
 		roll_in = 0.0
 
-	# angular velocity follows tilt
+	# angular velocity follows the look stick
 	var target := Vector3(
 		clampf(pitch_in, -1.0, 1.0) * MAX_PITCH_RATE,
 		clampf(yaw_in, -1.0, 1.0) * MAX_YAW_RATE,
@@ -315,8 +214,6 @@ func _process(delta: float) -> void:
 
 	stars.position = ship.position
 
-	# HUD
 	ui.active["assist"] = assist
 	ui.active["inv"] = invert_pitch
-	var tilt_txt := "tilt ON" if tilt_ok else ("tilt waiting..." if is_web else "keyboard")
-	ui.hud = "SPD %d m/s   %s   P %d  W %d" % [int(vel.length()), tilt_txt, int(rad_to_deg(cur_pitch - neutral_pitch)), int(rad_to_deg(cur_wheel - neutral_wheel))]
+	ui.hud = "SPD %d m/s" % int(vel.length())
